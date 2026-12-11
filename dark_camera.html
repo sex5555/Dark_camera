@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Dark Camera</title>
+<style>
+:root{color-scheme:dark;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+*{box-sizing:border-box}body{margin:0;background:#08090b;color:#f5f5f5;min-height:100svh}
+main{max-width:520px;margin:auto;padding:22px 18px 34px}
+h1{font-size:25px;margin:8px 0 4px;letter-spacing:-.5px}
+.sub{color:#9da3ad;font-size:13px;margin:0 0 20px}
+.preview{position:relative;background:#000;border-radius:20px;overflow:hidden;aspect-ratio:9/16;max-height:58svh;margin:auto}
+video{width:100%;height:100%;object-fit:cover}
+#placeholder{position:absolute;inset:0;display:grid;place-items:center;color:#737984;font-size:14px}
+.controls{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:16px}
+button,select{border:1px solid #333943;border-radius:13px;background:#171a20;color:white;padding:14px;font-size:15px}
+button.primary{background:#e33c46;border-color:#e33c46;font-weight:700}
+button:disabled{opacity:.4}
+.status{display:flex;align-items:center;justify-content:space-between;margin:14px 2px;color:#b8bec8;font-size:13px}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#777;margin-right:7px}
+.dot.live{background:#f04452;box-shadow:0 0 10px #f04452}
+.settings{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
+label{display:flex;align-items:center;gap:8px;font-size:13px;color:#c2c7d0;background:#12151a;padding:12px;border-radius:12px}
+select{width:100%;padding:12px;font-size:13px}
+.note{font-size:12px;line-height:1.6;color:#939aa5;margin-top:18px}
+#darkLayer{position:fixed;inset:0;background:#000;z-index:10;display:none;align-items:center;justify-content:center;flex-direction:column;gap:18px}
+#darkLayer.show{display:flex}
+.recBadge{font-size:12px;letter-spacing:1.5px;color:#ff5964}
+#darkTimer{font-variant-numeric:tabular-nums;color:#aaa;font-size:14px}
+#stopDark{background:#191919;border:1px solid #555;padding:12px 24px;font-size:14px}
+#download{display:none;margin-top:10px;text-align:center;color:#fff;background:#20242c;padding:14px;border-radius:12px;text-decoration:none}
+</style>
+</head>
+<body>
+<main>
+<h1>Dark Camera</h1>
+<p class="sub">画面を暗くして撮影するシンプルなカメラ</p>
+<div class="preview">
+ <video id="view" autoplay muted playsinline></video>
+ <div id="placeholder">カメラ未起動</div>
+</div>
+<div class="status"><span><i id="dot" class="dot"></i><span id="state">待機中</span></span><span id="timer">00:00</span></div>
+<div class="controls">
+ <button id="start" class="primary">カメラを起動</button>
+ <button id="record" disabled>● 録画開始</button>
+ <button id="flip" disabled>カメラ切替</button>
+ <button id="dark" disabled>暗転モード</button>
+</div>
+<div class="settings">
+ <label><input id="audio" type="checkbox" checked> 音声も録音</label>
+ <label><input id="keep" type="checkbox" checked> 画面点灯を維持</label>
+</div>
+<a id="download">撮影した動画を保存</a>
+<p class="note">録画中は赤いREC表示と停止ボタンを残します。画面を完全消灯・ロックした状態での録画継続は、Safariでは保証されません。撮影する場所・相手のプライバシーと同意に配慮してください。</p>
+</main>
+<div id="darkLayer" aria-label="暗転撮影画面">
+ <div class="recBadge" id="recBadge">● REC</div>
+ <div id="darkTimer">00:00</div>
+ <button id="stopDark">撮影を停止</button>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+let stream=null,recorder=null,chunks=[],recording=false,facing='environment',startedAt=0,tick=null,wakeLock=null,lastUrl=null;
+function setState(s){$('state').textContent=s}
+function fmt(ms){let t=Math.floor(ms/1000);return String(Math.floor(t/60)).padStart(2,'0')+':'+String(t%60).padStart(2,'0')}
+async function keepAwake(){
+ if(!$('keep').checked||!('wakeLock' in navigator))return;
+ try{wakeLock=await navigator.wakeLock.request('screen')}catch(e){}
+}
+async function startCamera(){
+ try{
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing},audio:$('audio').checked});
+  $('view').srcObject=stream;$('placeholder').style.display='none';
+  $('record').disabled=false;$('flip').disabled=false;$('dark').disabled=false;
+  setState('カメラ起動中');await keepAwake();
+ }catch(e){setState('カメラを起動できません');alert('カメラ／マイクの許可を確認してください。HTTPS接続のSafariで開いてください。\\n'+e.message)}
+}
+function stopCamera(){if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;$('view').srcObject=null;$('placeholder').style.display='grid';$('record').disabled=true;$('flip').disabled=true;$('dark').disabled=true;setState('停止中')}
+async function startRecording(){
+ if(!stream)return;
+ chunks=[];
+ let mime=['video/mp4;codecs=avc1','video/mp4','video/webm;codecs=vp9,opus','video/webm'].find(x=>MediaRecorder.isTypeSupported(x));
+ try{recorder=new MediaRecorder(stream,mime?{mimeType:mime}:undefined)}catch(e){alert('このブラウザでは録画機能を利用できません');return}
+ recorder.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data)};
+ recorder.onstop=()=>{
+  const blob=new Blob(chunks,{type:recorder.mimeType||'video/webm'});
+  if(lastUrl)URL.revokeObjectURL(lastUrl);
+  lastUrl=URL.createObjectURL(blob);$('download').href=lastUrl;
+  $('download').download='dark-camera-'+Date.now()+(blob.type.includes('mp4')?'.mp4':'.webm');
+  $('download').style.display='block';setState('録画完了');
+ };
+ recorder.start(500);recording=true;startedAt=Date.now();
+ $('record').textContent='■ 録画停止';$('dot').classList.add('live');$('recBadge').style.visibility='visible';
+ setState('録画中');tick=setInterval(()=>{let s=fmt(Date.now()-startedAt);$('timer').textContent=s;$('darkTimer').textContent=s},250);
+ await keepAwake();
+}
+function stopRecording(){
+ if(!recording)return;
+ recording=false;recorder.stop();clearInterval(tick);
+ $('record').textContent='● 録画開始';$('dot').classList.remove('live');
+ $('darkLayer').classList.remove('show');$('dark').textContent='暗転モード';
+}
+$('start').onclick=startCamera;
+$('record').onclick=()=>recording?stopRecording():startRecording();
+$('flip').onclick=async()=>{facing=facing==='environment'?'user':'environment';await startCamera()};
+$('dark').onclick=()=>{if(!recording){alert('先に録画を開始してください');return}$('darkLayer').classList.add('show');$('dark').textContent='暗転中'};
+$('stopDark').onclick=stopRecording;
+document.addEventListener('visibilitychange',async()=>{if(document.visibilityState==='visible'&&recording)await keepAwake()});
+window.addEventListener('pagehide',()=>{if(wakeLock)wakeLock.release();});
+</script>
+</body>
+</html>
